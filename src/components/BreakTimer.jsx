@@ -1,102 +1,171 @@
-import { useState, useEffect } from "react";
+import { useEffect, useReducer } from "react";
+import Modal from "./Modal";
 
+// Define el estado inicial de la aplicación.
+const initialState = {
+  time: 0,
+  isRunning: false,
+  mode: "work", // "work" | "short" | "customWork" | "rest" | "restShort" | "customRest"
+  customWork: 25,
+  customRest: 5,
+  showCustomMenu: false,
+  modal: {
+    show: false,
+    message: "",
+    nextAction: () => {},
+  },
+};
+
+// Define los modos de temporizador predefinidos.
+const modes = {
+  work: { label: "Work 50/10", work: 50 * 60, rest: 10 * 60 },
+  short: { label: "Rule 20-20-20", work: 20 * 60, rest: 20 }, // 20 seconds
+};
+
+// Define el reducer para gestionar el estado de manera centralizada.
+const reducer = (state, action) => {
+  switch (action.type) {
+    case "START":
+      return {
+        ...state,
+        isRunning: true,
+        time: action.payload.time,
+        mode: action.payload.mode,
+        showCustomMenu: false,
+      };
+    case "PAUSE_RESUME":
+      return { ...state, isRunning: !state.isRunning };
+    case "CANCEL":
+      return {
+        ...initialState,
+        customWork: state.customWork,
+        customRest: state.customRest,
+      };
+    case "DECREMENT_TIME":
+      return { ...state, time: state.time - 1 };
+    case "TOGGLE_CUSTOM_MENU":
+      return { ...state, showCustomMenu: !state.showCustomMenu };
+    case "UPDATE_CUSTOM_WORK":
+      return { ...state, customWork: action.payload };
+    case "UPDATE_CUSTOM_REST":
+      return { ...state, customRest: action.payload };
+    case "SHOW_MODAL":
+      return {
+        ...state,
+        modal: {
+          show: true,
+          message: action.payload.message,
+          nextAction: action.payload.nextAction,
+        },
+        isRunning: false,
+      };
+    case "HIDE_MODAL":
+      return { ...state, modal: { ...state.modal, show: false } };
+    case "SET_MODE_AND_TIME":
+      return {
+        ...state,
+        mode: action.payload.mode,
+        time: action.payload.time,
+        isRunning: true,
+      };
+    default:
+      return state;
+  }
+};
+
+// Componente principal del temporizador.
 export default function BreakTimer() {
-  const [time, setTime] = useState(0); // in seconds
-  const [isRunning, setIsRunning] = useState(false);
-  const [mode, setMode] = useState("work"); // "work" | "rest" | "customWork" | "customRest"
-  const [customWork, setCustomWork] = useState(25); // minutes
-  const [customRest, setCustomRest] = useState(5); // minutes
-  const [showCustomMenu, setShowCustomMenu] = useState(false);
-  const [showModal, setShowModal] = useState(false);
-  const [modalMessage, setModalMessage] = useState("");
-  const [nextAction, setNextAction] = useState(() => () => {});
+  const [state, dispatch] = useReducer(reducer, initialState);
+  const {
+    time,
+    isRunning,
+    mode,
+    customWork,
+    customRest,
+    showCustomMenu,
+    modal,
+  } = state;
 
-  const MODES = {
-    work: { label: "Work 50/10", work: 50 * 60, rest: 10 * 60 },
-    short: { label: "Rule 20-20-20", work: 20 * 60, rest: 20 }, // 20 seconds
-  };
-
+  // Lógica para solicitar permisos de notificación al cargar el componente.
   useEffect(() => {
     if ("Notification" in window) {
       Notification.requestPermission();
     }
   }, []);
 
+  // Temporizador principal que se ejecuta cada segundo.
   useEffect(() => {
     let timer;
     if (isRunning && time > 0) {
-      timer = setInterval(() => setTime((t) => t - 1), 1000);
+      timer = setInterval(() => dispatch({ type: "DECREMENT_TIME" }), 1000);
     }
     return () => clearInterval(timer);
   }, [isRunning, time]);
 
-  const openModal = (message, action) => {
-    if ("Notification" in window && Notification.permission === "granted") {
-      new Notification(message);
+  // Reproduce un sonido al final del temporizador.
+  const playSound = () => {
+    const audio = document.getElementById("notification-sound");
+    if (audio) {
+      audio.play().catch((error) => console.log("Failed to play sound:", error));
     }
-    setModalMessage(message);
-    setNextAction(() => action);
-    setShowModal(true);
-    setIsRunning(false);
   };
 
+  // Lógica para manejar el final del temporizador.
+  const handleTimerEnd = () => {
+    playSound(); // Reproduce el sonido de notificación.
+
+    let message = "";
+    let nextAction = () => {};
+
+    // Determina el mensaje y la siguiente acción según el modo actual.
+    if (mode === "work") {
+      message = "Take a break of 10 minutes 🛋️";
+      nextAction = () => dispatch({ type: "SET_MODE_AND_TIME", payload: { mode: "rest", time: 10 * 60 } });
+    } else if (mode === "short") {
+      message = "Look at an object 6 meters (20 feet) away for 20 seconds 👀";
+      nextAction = () => dispatch({ type: "SET_MODE_AND_TIME", payload: { mode: "restShort", time: 20 } });
+    } else if (mode === "customWork") {
+      message = `Take a break of ${customRest} minute${customRest > 1 ? "s" : ""} 🛋️`;
+      nextAction = () => dispatch({ type: "SET_MODE_AND_TIME", payload: { mode: "customRest", time: customRest * 60 } });
+    } else if (mode === "rest" || mode === "restShort" || mode === "customRest") {
+      message = "Back to work 💻";
+      nextAction = () => {
+        if (mode === "customRest") {
+          dispatch({ type: "SET_MODE_AND_TIME", payload: { mode: "customWork", time: customWork * 60 } });
+        } else if (mode === "restShort") {
+          dispatch({ type: "SET_MODE_AND_TIME", payload: { mode: "short", time: modes.short.work } });
+        } else {
+          dispatch({ type: "SET_MODE_AND_TIME", payload: { mode: "work", time: modes.work.work } });
+        }
+      };
+    }
+
+    dispatch({ type: "SHOW_MODAL", payload: { message, nextAction } });
+  };
+
+  // Se activa cuando el temporizador llega a cero.
   useEffect(() => {
     if (time === 0 && isRunning) {
-      if (mode === "work") {
-        openModal("Take a break of 10 minutes 🛋️", () => {
-            setTime(MODES.work.rest);
-            setMode("rest");
-          
-          setIsRunning(true);
-        });
-      } else if (mode === "short") {
-        openModal("Look at an object 6 meters (20 feet) away for 20 seconds 👀", () => {
-            setTime(MODES.short.rest);
-            setMode("restShort");
-          setIsRunning(true);
-        });
-      } else if (mode === "customWork") {
-        openModal(`Take a break of ${customRest} ${customRest > 1 ? "minute" : "minutes"} 🛋️`, () => {
-          setTime(customRest * 60);
-          setMode("customRest");
-          setIsRunning(true);
-        });
-      } else if (mode === "rest" || mode === "restShort" || mode === "customRest") {
-        openModal("Back to work 💻", () => {
-          if (mode === "customRest") {
-            setTime(customWork * 60);
-            setMode("customWork");
-          } else if (mode === "restShort") {
-            setTime(MODES.short.work);
-            setMode("short");
-          } else {
-            setTime(MODES.work.work);
-            setMode("work");
-          }
-          setIsRunning(true);
-        });
-      }
+      handleTimerEnd();
     }
   }, [time, isRunning, mode, customWork, customRest]);
 
+  // Función para iniciar el temporizador.
   const startTimer = (selectedMode) => {
+    let timerTime = 0;
+    let timerMode = "";
+
     if (selectedMode === "custom") {
-      setMode("customWork");
-      setTime(customWork * 60);
+      timerTime = customWork * 60;
+      timerMode = "customWork";
     } else {
-      setMode("work");
-      setTime(MODES[selectedMode].work);
+      timerTime = modes[selectedMode].work;
+      timerMode = selectedMode;
     }
-    setIsRunning(true);
+    dispatch({ type: "START", payload: { time: timerTime, mode: timerMode } });
   };
 
-  const cancelTimer = () => {
-    setIsRunning(false);
-    setTime(0);
-    setMode("work");
-    setShowCustomMenu(false);
-  };
-
+  // Formatea el tiempo de segundos a "MM:SS".
   const formatTime = (s) => {
     const m = String(Math.floor(s / 60)).padStart(2, "0");
     const sec = String(s % 60).padStart(2, "0");
@@ -107,6 +176,18 @@ export default function BreakTimer() {
     <div className="flex justify-center items-center h-screen bg-gray-100">
       <div className="p-6 w-96 text-center shadow-xl bg-white rounded-2xl relative">
         <h1 className="text-2xl font-bold mb-4">⏳ Work Break Manager ⏳</h1>
+        {isRunning && (
+          <p className="text-sm font-semibold mb-2">
+            Mode:{" "}
+            {mode === "work"
+              ? "Work"
+              : mode === "short"
+              ? "Short Work"
+              : mode === "customWork"
+              ? "Custom Work"
+              : "Break"}
+          </p>
+        )}
         <p className="text-5xl font-mono mb-4">{formatTime(time)}</p>
 
         {!isRunning && time === 0 ? (
@@ -125,7 +206,7 @@ export default function BreakTimer() {
             </button>
             <button
               className="w-full bg-blue-600 text-white px-4 py-2 rounded-xl hover:bg-blue-600 hover:cursor-pointer"
-              onClick={() => setShowCustomMenu(!showCustomMenu)}
+              onClick={() => dispatch({ type: "TOGGLE_CUSTOM_MENU" })}
             >
               Customize
             </button>
@@ -138,7 +219,12 @@ export default function BreakTimer() {
                 <input
                   type="number"
                   value={customWork}
-                  onChange={(e) => setCustomWork(Number(e.target.value))}
+                  onChange={(e) => {
+                    const value = Number(e.target.value);
+                    if (value > 0) {
+                      dispatch({ type: "UPDATE_CUSTOM_WORK", payload: value });
+                    }
+                  }}
                   className="w-full p-2 border rounded mb-2"
                 />
                 <label className="block mb-1 font-medium">
@@ -147,7 +233,12 @@ export default function BreakTimer() {
                 <input
                   type="number"
                   value={customRest}
-                  onChange={(e) => setCustomRest(Number(e.target.value))}
+                  onChange={(e) => {
+                    const value = Number(e.target.value);
+                    if (value > 0) {
+                      dispatch({ type: "UPDATE_CUSTOM_REST", payload: value });
+                    }
+                  }}
                   className="w-full p-2 border rounded mb-2"
                 />
                 <button
@@ -163,44 +254,31 @@ export default function BreakTimer() {
           <div className="space-y-2">
             <button
               className="w-full bg-yellow-500 text-white px-4 py-2 rounded-xl hover:bg-yellow-600 hover:cursor-pointer"
-              onClick={() => setIsRunning(!isRunning)}
+              onClick={() => dispatch({ type: "PAUSE_RESUME" })}
             >
               {isRunning ? "Pause" : "Resume"}
             </button>
             <button
               className="w-full bg-red-500 text-white px-4 py-2 rounded-xl hover:bg-red-600 hover:cursor-pointer"
-              onClick={cancelTimer}
+              onClick={() => dispatch({ type: "CANCEL" })}
             >
               Cancel
             </button>
           </div>
         )}
 
-        {showModal && (
-          <div className="absolute inset-0 flex justify-center items-center bg-black bg-opacity-40">
-            <div className="bg-white p-6 rounded-xl shadow-xl text-center w-80">
-              <p className="text-lg font-semibold mb-4">{modalMessage}</p>
-              <button
-                className="w-full bg-blue-500 text-white px-4 py-2 rounded-xl hover:bg-blue-600 hover:cursor-pointer"
-                onClick={() => {
-                  setShowModal(false);
-                  nextAction();
-                }}
-              >
-                OK
-              </button>
-              <button
-                className="flex-1 bg-gray-400 text-white px-4 py-2 rounded-xl hover:bg-gray-500 hover:cursor-pointer"
-                onClick={() => {
-                  setShowModal(false);
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
+        {modal.show && (
+          <Modal
+            message={modal.message}
+            onConfirm={() => {
+              dispatch({ type: "HIDE_MODAL" });
+              modal.nextAction();
+            }}
+            onCancel={() => dispatch({ type: "HIDE_MODAL" })}
+          />
         )}
       </div>
+      <audio id="notification-sound" src="/notification.mp3" preload="auto"></audio>
     </div>
   );
 }
